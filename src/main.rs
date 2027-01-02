@@ -1,5 +1,6 @@
 mod bench;
 mod render;
+mod viewer;
 
 use std::{env, fs::File, io::Write, path::PathBuf, process::ExitCode, time::Instant};
 
@@ -15,8 +16,18 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
-    let usage = "Usage: blink <input.pdf> [output.png]";
-    let input = PathBuf::from(args.next().ok_or(usage)?);
+    let usage = "Usage: blink --view [FILE] | blink FILE [OUTPUT.png] | blink --bench ...";
+    let Some(input) = args.next() else {
+        return viewer::run(None);
+    };
+    if input == "--view" {
+        let path = args.next().map(PathBuf::from);
+        if args.next().is_some() {
+            return Err(usage.into());
+        }
+        return viewer::run(path);
+    }
+    let input = PathBuf::from(input);
     if input.as_os_str() == "--bench" {
         return bench::run(args.collect());
     }

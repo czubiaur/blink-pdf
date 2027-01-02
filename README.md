@@ -1,16 +1,55 @@
-# blink-pdf
-A ridiculously fast, lightweight PDF reader built with Rust and PDFium.
+# Blink
 
-## Phase 1 on Apple Silicon
+Blink is a local PDF reader for Apple Silicon Macs. It uses Rust and PDFium
+to render pages and Metal to display them. You can also export the first page
+as a PNG or run the rendering benchmarks from the command line.
 
-Use a Rust toolchain supporting edition 2024. From the repository root, run
+## Launch the viewer
+
+With Rust 1.95 or newer installed, run these commands from the repository root.
+The setup script downloads and verifies PDFium once. Blink runs offline.
 
 ```sh
 sh scripts/setup-pdfium.sh
-cargo test --locked
 cargo build --release --locked
-target/release/blink tests/fixtures/rect.pdf example.png
+target/release/blink
 ```
+
+Choose **Open…**, press **Cmd+O**, or drop a PDF onto the window. To open a
+file directly, use `--view`. Try the included two-page sample first.
+
+```sh
+target/release/blink --view tests/fixtures/rect.pdf
+```
+
+| Action | Controls |
+| --- | --- |
+| Scroll continuously | Trackpad or mouse wheel |
+| Previous or next page | Prev / Next, left / right arrows, Page Up / Page Down |
+| First or last page | Home / End |
+| Zoom in or out | Pinch, + / − buttons, Cmd+Plus / Cmd+Minus |
+| Fit width (100%) | Cmd+1 |
+| Fit the whole page | Cmd+0 |
+| Close Blink | Cmd+W or Cmd+Q |
+
+## What to expect
+
+Blink renders visible pages on one background worker. As you zoom or resize,
+the existing image moves with the page. It may look soft briefly while the
+worker renders a sharper replacement. At high zoom, Blink renders just the
+visible area over a full-page preview, switching between the two images as
+you scroll. Scans are limited by the resolution of the original image.
+
+- Blink reads page sizes when opening a PDF. Large documents can take longer
+  to open, and switching files can wait for work already in progress.
+  The viewer accepts up to 100,000 pages and has no password prompt.
+- Large windows and extreme zoom levels can require downscaling. Each render
+  is limited to about 8 million pixels and at most 8192 pixels per side.
+  Visible targets share a 16-million-pixel budget.
+- The 128 MiB limit covers retained page textures. PDFium buffers, uploads
+  and other GPU work use additional memory.
+
+## PDFium setup
 
 The setup script downloads the non-V8 [macOS ARM64 PDFium archive](https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F8179)
 (160.0.8179.0), checks its pinned SHA-256 before extraction and installs it
@@ -22,9 +61,15 @@ Blink loads only `native/pdfium/lib/libpdfium.dylib` from the build-time project
 root. Rebuild if you move the checkout. No system install or runtime download
 is needed. When upgrading, update the script URL and digest together with the
 matching pdfium-render API feature in Cargo.toml. Keep thread_safe enabled for
-PDFium initialization in 0.9.8. Both Rust dependencies offer MIT or Apache-2.0.
+PDFium initialization in 0.9.8.
 
-### Usage
+## Export a PNG
+
+Omit `--view` to export the first page.
+
+```sh
+target/release/blink tests/fixtures/rect.pdf example.png
+```
 
 `blink <input.pdf> [output.png]` writes a new file, defaulting to `page-1.png`
 in the current directory. Existing files are protected. Choose a fresh name

@@ -45,7 +45,24 @@ fn scaled_height(width: i32, page_width: f32, page_height: f32) -> Result<i32, S
     Ok(height as i32)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 pub fn page(document: &PdfDocument<'_>, index: i32, width: i32) -> Result<Frame, String> {
+    page_region(document, index, width, None)
+}
+
+pub fn page_region(
+    document: &PdfDocument<'_>,
+    index: i32,
+    width: i32,
+    region: Option<Region>,
+) -> Result<Frame, String> {
     let start = Instant::now();
     if !(0..document.pages().len()).contains(&index) {
         return Err(format!("Invalid page index {index}"));
@@ -54,10 +71,41 @@ pub fn page(document: &PdfDocument<'_>, index: i32, width: i32) -> Result<Frame,
         .pages()
         .get(index)
         .map_err(|e| format!("Cannot load page {index} ({e})"))?;
-    let height = scaled_height(width, page.width().value, page.height().value)?;
-    let bitmap = page
-        .render(width, height, None)
-        .map_err(|e| format!("Cannot render page {index} ({e})"))?;
+    let bitmap = if let Some(mut r) = region {
+        // Only the destination is allocated. The full size defines PDFium's transform.
+        let height =
+            (width as f64 * page.height().value as f64 / page.width().value as f64).round() as i32;
+        // Layout uses a rounded aspect ratio. At the bottom edge it can
+        // differ from the original page dimensions by one physical row.
+        if (1..=65536).contains(&height) && r.y >= 0 && r.y < height && r.height == height - r.y + 1
+        {
+            r.height -= 1;
+        }
+        if !(1..=65536).contains(&width)
+            || !(1..=65536).contains(&height)
+            || !(1..=8192).contains(&r.width)
+            || !(1..=8192).contains(&r.height)
+            || r.width * r.height > 8_000_000
+            || !(0..=width - r.width).contains(&r.x)
+            || !(0..=height - r.height).contains(&r.y)
+        {
+            return Err("Invalid PDF render region".into());
+        }
+        let mut bitmap = PdfBitmap::empty(r.width, r.height, PdfBitmapFormat::default())
+            .map_err(|e| format!("Cannot allocate page bitmap ({e})"))?;
+        let config = PdfRenderConfig::new()
+            .set_fixed_size(width, height)
+            .set_origin(-r.x, -r.y);
+        page.render_into_bitmap_with_config(&mut bitmap, &config)
+            .map_err(|e| format!("Cannot render page {index} ({e})"))?;
+        bitmap
+    } else {
+        let height = scaled_height(width, page.width().value, page.height().value)?;
+        page.render(width, height, None)
+            .map_err(|e| format!("Cannot render page {index} ({e})"))?
+    };
+    let width = bitmap.width();
+    let height = bitmap.height();
     let render = start.elapsed();
     let start = Instant::now();
     let pixels = bitmap.as_rgba_bytes();
@@ -109,6 +157,22 @@ mod tests {
         assert_eq!((blank.width, blank.height), (800, 1200));
         assert!(blank.pixels.iter().all(|&b| b == 255));
         let frame = page(&doc, 0, 1600).unwrap();
+        let crop = Region {
+            x: 375,
+            y: 380,
+            width: 120,
+            height: 100,
+        };
+        let strip = page_region(&doc, 0, 1600, Some(crop)).unwrap();
+        for (row, pixels) in strip
+            .pixels
+            .chunks_exact(strip.width as usize * 4)
+            .enumerate()
+        {
+            let start = ((380 + row) * 1600 + 375) * 4;
+            assert_eq!(pixels, &frame.pixels[start..start + pixels.len()]);
+        }
+        assert!(page_region(&doc, 0, 1600, Some(Region { x: 1600, ..crop })).is_err());
         drop(doc);
         assert_eq!((frame.width, frame.height), (1600, 2400));
         let center = (1200 * 1600 + 800) * 4;
