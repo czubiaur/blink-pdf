@@ -8,72 +8,75 @@ const LIBRARY: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/native/pdfium/lib/libpdfium.dylib"
 );
-const WIDTH: i32 = 1600;
 
-pub struct Rendered {
-    pub pages: i32,
-    pub png: Vec<u8>,
-    pub init: Duration,
-    pub open: Duration,
-    pub render: Duration,
-    pub encode: Duration,
+pub fn initialize() -> Result<Pdfium, String> {
+    Pdfium::bind_to_library(LIBRARY)
+        .map(Pdfium::new)
+        .map_err(|e| format!("Cannot load {LIBRARY} ({e}). Run sh scripts/setup-pdfium.sh"))
 }
 
-pub fn first_page(path: &Path) -> Result<Rendered, String> {
-    let start = Instant::now();
-    let bindings = Pdfium::bind_to_library(LIBRARY)
-        .map_err(|e| format!("Cannot load {LIBRARY} ({e}). Run sh scripts/setup-pdfium.sh"))?;
-    let pdfium = Pdfium::new(bindings);
-    let init = start.elapsed();
-
-    let start = Instant::now();
+pub fn open<'a>(pdfium: &'a Pdfium, path: &Path) -> Result<PdfDocument<'a>, String> {
     let document = pdfium
         .load_pdf_from_file(path, None)
         .map_err(|e| format!("Cannot open PDF {} ({e})", path.display()))?;
-    let pages = document.pages().len();
-    let open = start.elapsed();
-    if pages < 1 {
+    if document.pages().is_empty() {
         return Err("PDF has no pages".into());
     }
+    Ok(document)
+}
 
+pub struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+    pub render: Duration,
+    pub convert: Duration,
+}
+
+fn scaled_height(width: i32, page_width: f32, page_height: f32) -> Result<i32, String> {
+    let height = (width as f64 * page_height as f64 / page_width as f64).round();
+    // At most 100 MiB per four-channel bitmap, independent of aspect ratio.
+    if !(1..=16384).contains(&width)
+        || !(1.0..=16384.0).contains(&height)
+        || width * height as i32 > 1600 * 16384
+    {
+        return Err(format!("Unsupported bitmap dimensions {width} x {height}"));
+    }
+    Ok(height as i32)
+}
+
+pub fn page(document: &PdfDocument<'_>, index: i32, width: i32) -> Result<Frame, String> {
     let start = Instant::now();
+    if !(0..document.pages().len()).contains(&index) {
+        return Err(format!("Invalid page index {index}"));
+    }
     let page = document
         .pages()
-        .get(0)
-        .map_err(|e| format!("Cannot load page 1 ({e})"))?;
-    let height = (WIDTH as f64 * page.height().value as f64 / page.width().value as f64).round();
-    // Bound the bitmap allocation for malformed or unusually tall pages.
-    if !(1.0..=16384.0).contains(&height) {
-        return Err(format!(
-            "Unsupported page height at {WIDTH}px width ({height}px)"
-        ));
-    }
+        .get(index)
+        .map_err(|e| format!("Cannot load page {index} ({e})"))?;
+    let height = scaled_height(width, page.width().value, page.height().value)?;
     let bitmap = page
-        .render(WIDTH, height as i32, None)
-        .map_err(|e| format!("Cannot render page 1 ({e})"))?;
-    let pixels = bitmap.as_rgba_bytes();
+        .render(width, height, None)
+        .map_err(|e| format!("Cannot render page {index} ({e})"))?;
     let render = start.elapsed();
-
     let start = Instant::now();
-    let png = encode_png(&pixels, bitmap.width() as u32, bitmap.height() as u32)
-        .map_err(|e| format!("Cannot encode PNG ({e})"))?;
-    let encode = start.elapsed();
-    Ok(Rendered {
-        pages,
-        png,
-        init,
-        open,
+    let pixels = bitmap.as_rgba_bytes();
+    let convert = start.elapsed();
+    Ok(Frame {
+        width: width as u32,
+        height: height as u32,
+        pixels,
         render,
-        encode,
+        convert,
     })
 }
 
-fn encode_png(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, png::EncodingError> {
+pub fn encode_png(frame: &Frame) -> Result<Vec<u8>, png::EncodingError> {
     let mut bytes = Vec::new();
-    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    let mut encoder = png::Encoder::new(&mut bytes, frame.width, frame.height);
     encoder.set_color(png::ColorType::Rgba);
     let mut writer = encoder.write_header()?;
-    writer.write_image_data(pixels)?;
+    writer.write_image_data(&frame.pixels)?;
     writer.finish()?;
     Ok(bytes)
 }
@@ -84,18 +87,38 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn renders_first_page_in_rgba() {
-        let result = first_page(Path::new("tests/fixtures/rect.pdf")).unwrap();
-        assert_eq!(result.pages, 2);
-        let mut reader = png::Decoder::new(Cursor::new(result.png))
-            .read_info()
-            .unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-        let frame = reader.next_frame(&mut pixels).unwrap();
+    fn allocation_limits() {
+        assert_eq!(scaled_height(1600, 1600., 16384.), Ok(16384));
+        for width in [0, -1, 6000, i32::MAX] {
+            assert!(scaled_height(width, 1., 1.).is_err());
+        }
+        assert!(scaled_height(1, 1., 16385.).is_err());
+        assert!(scaled_height(800, 0., 1.).is_err());
+    }
+
+    // Bind PDFium once and exercise the full document lifetime on one thread.
+    #[test]
+    fn multiple_pages_and_png_round_trip() {
+        let pdfium = initialize().unwrap();
+        let doc = open(&pdfium, Path::new("tests/fixtures/rect.pdf")).unwrap();
+        assert_eq!(doc.pages().len(), 2);
+        for index in [-1, 2] {
+            assert!(page(&doc, index, 800).is_err());
+        }
+        let blank = page(&doc, 1, 800).unwrap();
+        assert_eq!((blank.width, blank.height), (800, 1200));
+        assert!(blank.pixels.iter().all(|&b| b == 255));
+        let frame = page(&doc, 0, 1600).unwrap();
+        drop(doc);
         assert_eq!((frame.width, frame.height), (1600, 2400));
-        assert_eq!(frame.color_type, png::ColorType::Rgba);
-        assert_eq!(&pixels[..4], &[255, 255, 255, 255]);
         let center = (1200 * 1600 + 800) * 4;
-        assert_eq!(&pixels[center..center + 4], &[255, 0, 0, 255]);
+        assert_eq!(&frame.pixels[center..center + 4], &[255, 0, 0, 255]);
+        let png = encode_png(&frame).unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!((info.width, info.height), (1600, 2400));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(pixels, frame.pixels);
     }
 }

@@ -1,0 +1,17 @@
+Namespace(n=100, widths=[800, 1600, 2400], modes=['fresh', 'reuse'], png=False)
+machdep.cpu.brand_string: Apple M1
+hw.memsize: 17179869184
+hw.model: MacBookPro17,1
+arm64
+ProductName:		macOS
+ProductVersion:		27.3.1
+BuildVersion:		26C91
+rustc 1.101.0 (4fe83d837 2026-12-22)
+MAJOR=160
+MINOR=0
+BUILD=8179
+PATCH=0
+text 9f66198865b3703e4e17b21e2d671c8de5e715aaf7aaa1818fedf159d8a437a1
+scan 9cc29b0db85540ab2d4085561aa218847c1785b3f8fbd4f08ceb160cdc113974
+large 016f3195e5f41824726738ba3d05d1476ecbc10755c3ec2aa84e226a3e9caf2b
+mixed 7b2b5ea471e34a14eb8f0af613da5522c9ae935338c5dc24ffa2606a1f40b43a

@@ -1,1 +1,2 @@
 tests/fixtures/rect.pdf binary
+benchmarks/results/**/*.csv -text whitespace=cr-at-eol

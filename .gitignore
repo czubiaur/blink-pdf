@@ -24,4 +24,13 @@ rustc-ice-*.txt
 #.idea/
 
 /native/pdfium/
-/*.png
+*.png
+.DS_Store
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/private/
+*.[pP][dD][fF]
+!tests/fixtures/rect.pdf
